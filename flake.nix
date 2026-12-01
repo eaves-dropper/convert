@@ -114,12 +114,30 @@
           '';
           sources = builtins.fromJSON (builtins.readFile sourcesJson);
 
-          # bun2nix 2.1.2 rejects lockfileVersion 2, but the package layout is unchanged
+          # shortcut: bun2nix 2.1.2 rejects lockfileVersion 2. Try the real lockfile first so this
+          # disables itself once nix-community/bun2nix#110 lands; only v2 is downgraded, anything
+          # else fails with bun2nix's own error.
+          # TODO: remove the fallback once a bun2nix release accepts lockfileVersion 2.
           bunNix = pkgs.runCommand "bun.nix" {
             nativeBuildInputs = [ bun2nix.packages.${system}.bun2nix pkgs.gnused ];
           } ''
-            ${pkgs.gnused}/bin/sed 's/"lockfileVersion": [0-9][0-9]*/"lockfileVersion": 1/' ${./bun.lock} > bun.lock
-            bun2nix -l bun.lock -o $out
+            cp ${./bun.lock} bun.lock
+            if bun2nix -l bun.lock -o $out 2> bun2nix.err; then
+              exit 0
+            fi
+            if ! grep -q "Unsupported lockfile version" bun2nix.err; then
+              cat bun2nix.err >&2
+              exit 1
+            fi
+            if ! grep -q '"lockfileVersion": 2' bun.lock; then
+              echo "bun2nix rejected this lockfile and it is not version 2:" >&2
+              cat bun2nix.err >&2
+              exit 1
+            fi
+            echo "bun2nix rejected lockfileVersion 2, retrying with the version field rewritten" >&2
+            rm -f $out
+            ${pkgs.gnused}/bin/sed 's/"lockfileVersion": 2/"lockfileVersion": 1/' bun.lock > bun1.lock
+            bun2nix -l bun1.lock -o $out
           '';
 
           downloads = map (download: {
